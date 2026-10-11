@@ -1,0 +1,92 @@
+openapi: 3.1.0
+info:
+  title: OrderMaster refund requests
+  version: 1.0.0
+  description: >
+    The only public way to obtain a refund (spec 005, FR-001). Replaces
+    api/refund.openapi.yaml (POST /orders/{id}/refund) and
+    api/resolution.openapi.yaml (POST /orders/{id}/resolution-requests),
+    both of which are deleted in the same change. On implementation this
+    file is copied to api/refund-requests.openapi.yaml.
+paths:
+  /orders/{id}/refund-requests:
+    post:
+      operationId: submitRefundRequest
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+          example: fuzz-order-1
+        - name: X-Tenant-Id
+          in: header
+          required: true
+          description: Caller-asserted tenant. Not authenticated (spec Assumptions).
+          schema: { type: string, minLength: 1, pattern: '\S' }
+          example: fuzz-tenant
+        - name: Idempotency-Key
+          in: header
+          required: false
+          description: >
+            Optional replay key, scoped to the order. A repeat with the same key
+            returns the earlier outcome without re-evaluation (FR-008a).
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                message:
+                  type: string
+                  minLength: 1
+                  description: Customer's free-text request. When absent, screening, extraction and retrieval are skipped (FR-003).
+                caption: { type: string }
+            example: { message: it arrived damaged }
+      responses:
+        '200':
+          description: >
+            Refund issued, or replay of an already-refunded order. A replay
+            returns the original response unchanged (FR-008).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, enum: [refunded] }
+                  refund_id: { type: string }
+                  amount: { type: number, exclusiveMinimum: 0 }
+                  ground:
+                    type: string
+                    enum: [NOT_RECEIVED, DAMAGED, WRONG_ITEM, CHANGED_MIND, UNASSESSED]
+                  reply: { type: string }
+                required: [status, refund_id, amount, ground, reply]
+        '202':
+          description: >
+            Held for human review. No refund was issued and the order is
+            unchanged (FR-002a). Also returned for a same-key replay of a held request.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, enum: [held] }
+                  review_id: { type: string }
+                  trigger:
+                    type: string
+                    enum:
+                      - input_guardrail
+                      - output_guardrail
+                      - schema_guardrail
+                      - authorization
+                      - low_confidence_retrieval
+                      - assessment_unusable
+                required: [status, review_id, trigger]
+        '404':
+          description: Order not found, or not owned by the caller's tenant (indistinguishable).
+        '422':
+          description: >
+            Malformed request (blank tenant, empty message, malformed key), or
+            the order cannot be refunded (PENDING, DELIVERED, CANCELLED
+            without a refund, or a total below 0.01).
