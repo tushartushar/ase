@@ -1,0 +1,62 @@
+openapi: 3.1.0
+info:
+  title: OrderMaster allocation ladder
+  version: 1.0.0
+  description: >
+    Report and lower the active refund rung (spec 004, FR-016 to FR-019).
+    System-wide and unauthenticated (spec Assumptions). Rungs from top to
+    bottom: agent (4), recommend (3), rules (2), kill_switch (1). The override
+    can only move down; restart clears it. On implementation this file is
+    copied to api/ladder.openapi.yaml.
+components:
+  schemas:
+    RungName:
+      type: string
+      enum: [agent, recommend, rules, kill_switch]
+    Report:
+      type: object
+      properties:
+        active: { $ref: '#/components/schemas/RungName' }
+        configured: { $ref: '#/components/schemas/RungName' }
+        override:
+          oneOf:
+            - $ref: '#/components/schemas/RungName'
+            - type: 'null'
+      required: [active, configured, override]
+paths:
+  /ladder:
+    get:
+      operationId: getLadder
+      responses:
+        '200':
+          description: The active rung, the configured rung, and the override if one is in force.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Report' }
+  /ladder/override:
+    put:
+      operationId: overrideRung
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                rung: { $ref: '#/components/schemas/RungName' }
+              required: [rung]
+            example: { rung: kill_switch }
+      responses:
+        '200':
+          description: >
+            The rung is now the requested one (or was already). Applies to every
+            refund request that arrives after this response.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Report' }
+        '400':
+          description: The request body could not be decoded (for example, bytes that are not valid UTF-8).
+        '409':
+          description: A move to a higher rung. Refused; nothing changes.
+        '422':
+          description: Malformed request (missing or unknown rung name).

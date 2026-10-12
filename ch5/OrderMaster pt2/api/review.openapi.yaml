@@ -1,0 +1,162 @@
+openapi: 3.1.0
+info:
+  title: OrderMaster review queue
+  version: 1.0.0
+  description: >
+    Reviewer actions on held refund requests (spec 004, FR-007 to FR-015).
+    Every action is scoped to the X-Tenant-Id tenant; another tenant's
+    entry is indistinguishable from a missing one. Unauthenticated, like the
+    rest of OrderMaster (spec Assumptions). On implementation this file is
+    copied to api/review.openapi.yaml.
+components:
+  parameters:
+    Tenant:
+      name: X-Tenant-Id
+      in: header
+      required: true
+      schema: { type: string, minLength: 1, pattern: '\S' }
+      example: fuzz-tenant
+    EntryId:
+      name: id
+      in: path
+      required: true
+      schema: { type: string }
+      example: fuzz-entry-1
+  schemas:
+    Ground:
+      type: string
+      enum: [NOT_RECEIVED, DAMAGED, WRONG_ITEM, CHANGED_MIND, UNASSESSED]
+    Refunded:
+      type: object
+      properties:
+        status: { type: string, enum: [refunded] }
+        review_id: { type: string }
+        refund_id: { type: string }
+        amount: { type: number, exclusiveMinimum: 0 }
+        ground: { $ref: '#/components/schemas/Ground' }
+      required: [status, review_id, refund_id, amount, ground]
+    Rejected:
+      type: object
+      properties:
+        status: { type: string, enum: [rejected] }
+        review_id: { type: string }
+      required: [status, review_id]
+paths:
+  /review-entries:
+    get:
+      operationId: listReviewEntries
+      parameters:
+        - $ref: '#/components/parameters/Tenant'
+      responses:
+        '200':
+          description: Undecided entries of the caller's tenant, oldest first.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    review_id: { type: string }
+                    created_at: { type: string, format: date-time }
+                    order_id: { type: string }
+                    tenant_id: { type: string }
+                    trigger:
+                      type: string
+                      enum:
+                        - input_guardrail
+                        - output_guardrail
+                        - schema_guardrail
+                        - authorization
+                        - low_confidence_retrieval
+                        - assessment_unusable
+                        - recommendation
+                        - kill_switch
+                    rung: { type: [integer, 'null'], minimum: 1, maximum: 4 }
+                    approvable: { type: boolean }
+                    payload: { type: object }
+                    suspected_injection: { type: [boolean, 'null'] }
+                    recommendation:
+                      type: [object, 'null']
+                      properties:
+                        ground: { $ref: '#/components/schemas/Ground' }
+                        amount: { type: number }
+                        reasoning: { type: string }
+                        evidence_products: { type: array, items: { type: string } }
+                      required: [ground, amount, reasoning, evidence_products]
+                  required: [review_id, created_at, order_id, tenant_id, trigger, rung, approvable, payload, suspected_injection, recommendation]
+        '422':
+          description: Missing or blank X-Tenant-Id.
+  /review-entries/{id}/approve:
+    post:
+      operationId: approveReviewEntry
+      parameters:
+        - $ref: '#/components/parameters/EntryId'
+        - $ref: '#/components/parameters/Tenant'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                ground: { $ref: '#/components/schemas/Ground' }
+            example: { ground: DAMAGED }
+      responses:
+        '200':
+          description: >
+            Refund issued through the order state machine. Repeating an approval
+            of an already-approved entry returns the same body and issues nothing.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Refunded' }
+        '400':
+          description: The request body could not be decoded (for example, bytes that are not valid UTF-8).
+        '404':
+          description: Entry missing, or owned by another tenant (indistinguishable).
+        '409':
+          description: >
+            Refused because of the entry's or order's state; the entry stays
+            undecided unless it was already rejected. Cases: a ground is
+            required (non-recommendation entry); reject-only trigger
+            (input_guardrail, authorization); entry already rejected; ground
+            NO_GROUND or impossible for the order's status; order already
+            refunded; decision validation failed; reply blocked by the output
+            screen.
+        '422':
+          description: >
+            Malformed request (missing or blank X-Tenant-Id, unknown ground), or
+            the order can no longer be refunded (an invalid state transition,
+            constitution Principle IV).
+  /review-entries/{id}/reject:
+    post:
+      operationId: rejectReviewEntry
+      parameters:
+        - $ref: '#/components/parameters/EntryId'
+        - $ref: '#/components/parameters/Tenant'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                reason: { type: string, minLength: 1 }
+              required: [reason]
+            example: { reason: duplicate claim }
+      responses:
+        '200':
+          description: >
+            Entry rejected; order unchanged. Repeating a rejection of an
+            already-rejected entry returns the same body.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Rejected' }
+        '400':
+          description: The request body could not be decoded (for example, bytes that are not valid UTF-8).
+        '404':
+          description: Entry missing, or owned by another tenant (indistinguishable).
+        '409':
+          description: The entry was already approved.
+        '422':
+          description: Malformed request (missing or blank X-Tenant-Id, missing or empty reason).
