@@ -1,0 +1,7 @@
+# Used by fuzz_contracts.sh for contracts that declare their own OpenAPI links
+# (api/catalog.openapi.yaml, api/import-runs.openapi.yaml; spec 007 validation.md).
+# Schemathesis 4.24's dependency-analysis inference maps the X-Tenant-Id header
+# from a product's id, which sends follow-up requests under the wrong tenant.
+# The stateful phase still runs, over the links the contracts declare.
+[phases.stateful.inference]
+algorithms = []

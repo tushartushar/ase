@@ -1,0 +1,284 @@
+openapi: 3.1.0
+info:
+  title: OrderMaster catalog
+  version: 1.0.0
+  description: >
+    Products with variants, status DRAFT or ACTIVE (spec 007, FR-001 to FR-007).
+    Every call is scoped to the X-Tenant-Id tenant; another tenant's product is
+    indistinguishable from a missing one. Only ACTIVE products are visible to
+    customers. Validation is the same for hand-made and imported drafts.
+    Unauthenticated, like the rest of OrderMaster.
+components:
+  parameters:
+    Tenant:
+      name: X-Tenant-Id
+      in: header
+      required: true
+      schema: { type: string, minLength: 1, pattern: '\S' }
+      example: fuzz-tenant
+    ProductId:
+      name: id
+      in: path
+      required: true
+      schema: { type: string }
+      example: fuzz-product-draft
+  schemas:
+    Money:
+      type: number
+      exclusiveMinimum: 0
+      maximum: 1000000
+      multipleOf: 0.01
+    VariantIn:
+      type: object
+      additionalProperties: false
+      properties:
+        sku: { type: string, minLength: 1 }
+        supplier_sku: { type: [string, 'null'] }
+        options:
+          type: object
+          additionalProperties: { type: string }
+        cost: { $ref: '#/components/schemas/Money' }
+        price: { $ref: '#/components/schemas/Money' }
+        compare_at:
+          oneOf:
+            - $ref: '#/components/schemas/Money'
+            - type: 'null'
+      required: [sku, cost, price]
+    ProductIn:
+      type: object
+      additionalProperties: false
+      properties:
+        supplier: { type: string, minLength: 1 }
+        title: { type: string, minLength: 1 }
+        product_type: { type: string, pattern: '^[a-z0-9_]+$' }
+        variants:
+          type: array
+          minItems: 1
+          items: { $ref: '#/components/schemas/VariantIn' }
+      required: [supplier, title, product_type, variants]
+    Product:
+      type: object
+      properties:
+        id: { type: string }
+        tenant_id: { type: string }
+        supplier: { type: string }
+        title: { type: string }
+        product_type: { type: string }
+        status: { type: string, enum: [DRAFT, ACTIVE] }
+        created_by: { type: string }
+        batch_id: { type: [string, 'null'] }
+        variants:
+          type: array
+          items:
+            type: object
+            properties:
+              sku: { type: string }
+              supplier_sku: { type: [string, 'null'] }
+              options: { type: object, additionalProperties: { type: string } }
+              cost: { type: number }
+              price: { type: number }
+              compare_at: { type: [number, 'null'] }
+            required: [sku, options, cost, price, compare_at]
+      required: [id, tenant_id, supplier, title, product_type, status, created_by, variants]
+    ValidationResult:
+      type: object
+      properties:
+        valid: { type: boolean }
+        problems:
+          type: array
+          items:
+            type: object
+            properties:
+              product_id: { type: string }
+              sku: { type: [string, 'null'] }
+              rule:
+                type: string
+                enum: [price_not_above_cost, compare_at_not_above_price, duplicate_sku,
+                       inconsistent_options, duplicate_options, missing_field]
+              values: { type: object }
+            required: [product_id, rule, values]
+      required: [valid, problems]
+    Error:
+      type: object
+      properties:
+        detail: {}
+      required: [detail]
+  responses:
+    NotFound:
+      description: No such product for this tenant.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Conflict:
+      description: >
+        Refused in the product's current state - the product is not a draft, or
+        it is a draft of an import run that has not reached a terminal state
+        (only the run may change those drafts).
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Malformed:
+      description: Malformed request.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Undecodable:
+      description: Body is not valid JSON.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+paths:
+  /products:
+    get:
+      operationId: searchProducts
+      parameters:
+        - $ref: '#/components/parameters/Tenant'
+        - { name: text, in: query, required: false, schema: { type: string } }
+        - { name: supplier, in: query, required: false, schema: { type: string } }
+        - { name: supplier_sku, in: query, required: false, schema: { type: string } }
+        - { name: product_type, in: query, required: false, schema: { type: string } }
+        - name: include_drafts
+          in: query
+          required: false
+          schema: { type: boolean, default: false }
+      responses:
+        '200':
+          description: Matching products. ACTIVE only unless include_drafts is true.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/Product' }
+        '422': { $ref: '#/components/responses/Malformed' }
+    post:
+      operationId: createDraft
+      parameters:
+        - $ref: '#/components/parameters/Tenant'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ProductIn' }
+      responses:
+        '201':
+          description: Created as DRAFT, with created_by "manual". Validation is not a precondition.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Product' }
+          links:
+            GetProduct:
+              operationId: getProduct
+              parameters:
+                id: '$response.body#/id'
+                header.X-Tenant-Id: '$response.body#/tenant_id'
+            ReplaceDraft:
+              operationId: replaceDraft
+              parameters:
+                id: '$response.body#/id'
+                header.X-Tenant-Id: '$response.body#/tenant_id'
+            DeleteDraft:
+              operationId: deleteDraft
+              parameters:
+                id: '$response.body#/id'
+                header.X-Tenant-Id: '$response.body#/tenant_id'
+            ValidateProduct:
+              operationId: validateProduct
+              parameters:
+                id: '$response.body#/id'
+                header.X-Tenant-Id: '$response.body#/tenant_id'
+            PublishProduct:
+              operationId: publishProduct
+              parameters:
+                id: '$response.body#/id'
+                header.X-Tenant-Id: '$response.body#/tenant_id'
+        '400': { $ref: '#/components/responses/Undecodable' }
+        '422': { $ref: '#/components/responses/Malformed' }
+  /products/{id}:
+    get:
+      operationId: getProduct
+      parameters:
+        - $ref: '#/components/parameters/Tenant'
+        - $ref: '#/components/parameters/ProductId'
+      responses:
+        '200':
+          description: The product, draft or active.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Product' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/Malformed' }
+    put:
+      operationId: replaceDraft
+      parameters:
+        - $ref: '#/components/parameters/Tenant'
+        - $ref: '#/components/parameters/ProductId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ProductIn' }
+      responses:
+        '200':
+          description: The draft, replaced.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Product' }
+        '400': { $ref: '#/components/responses/Undecodable' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Malformed' }
+    delete:
+      operationId: deleteDraft
+      parameters:
+        - $ref: '#/components/parameters/Tenant'
+        - $ref: '#/components/parameters/ProductId'
+      responses:
+        '204': { description: Draft deleted. }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Malformed' }
+  /products/{id}/validate:
+    post:
+      operationId: validateProduct
+      parameters:
+        - $ref: '#/components/parameters/Tenant'
+        - $ref: '#/components/parameters/ProductId'
+      responses:
+        '200':
+          description: Validation result. An invalid product is still a 200; the problems are the answer.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ValidationResult' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/Malformed' }
+  /products/{id}/publish:
+    post:
+      operationId: publishProduct
+      parameters:
+        - $ref: '#/components/parameters/Tenant'
+        - $ref: '#/components/parameters/ProductId'
+      responses:
+        '200':
+          description: >
+            The product is ACTIVE. Repeating the call on an ACTIVE product returns
+            it again and changes nothing.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Product' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: >
+            Nothing was published. Either the draft fails validation (detail is
+            the validation result), or an open import run still owns it (detail
+            is a message).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  detail:
+                    oneOf:
+                      - $ref: '#/components/schemas/ValidationResult'
+                      - type: string
+                required: [detail]
+        '422': { $ref: '#/components/responses/Malformed' }

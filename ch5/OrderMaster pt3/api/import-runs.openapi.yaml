@@ -1,0 +1,412 @@
+openapi: 3.1.0
+info:
+  title: OrderMaster supplier import runs
+  version: 1.0.0
+  description: >
+    Import a supplier sheet into catalog drafts, review and publish (spec 007,
+    FR-008 to FR-039). Each request drives the run synchronously to its next
+    stop and returns it. Every call is scoped to the X-Tenant-Id tenant; another
+    tenant's run is indistinguishable from a missing one. A request on a run
+    that another request is driving returns 409. Unauthenticated, like the
+    rest of OrderMaster.
+components:
+  parameters:
+    Tenant:
+      name: X-Tenant-Id
+      in: header
+      required: true
+      schema: { type: string, minLength: 1, pattern: '\S' }
+      example: fuzz-tenant
+    RunInReview:
+      name: id
+      in: path
+      required: true
+      schema: { type: string }
+      example: fuzz-run-review
+    RunAwaiting:
+      name: id
+      in: path
+      required: true
+      schema: { type: string }
+      example: fuzz-run-awaiting
+  schemas:
+    RunStatus:
+      type: string
+      enum: [WORKING, AWAITING_ANSWER, READY_FOR_REVIEW, PUBLISHING, PUBLISHED,
+             PARTIALLY_PUBLISHED, FAILED, CANCELLED, DISCARDED]
+    Rung:
+      type: string
+      enum: ['off', saved_mapping, recommend, act_with_approval, act_and_notify]
+    Problem:
+      type: object
+      properties:
+        code: { type: string }
+        row_ids: { type: array, items: { type: string } }
+        detail: { type: string }
+      required: [code]
+    Sample:
+      type: [object, 'null']
+      properties:
+        row_ids: { type: array, items: { type: string } }
+        title: { type: string }
+        sku: { type: string }
+        cost: { type: number }
+        price: { type: number }
+        compare_at: { type: [number, 'null'] }
+    Summary:
+      type: object
+      description: Built only from host records (FR-023).
+      properties:
+        mapping: { type: [object, 'null'] }
+        rule: { type: [object, 'null'] }
+        assumptions: { type: array, items: { type: string } }
+        counts:
+          type: object
+          properties:
+            rows: { type: integer, minimum: 0 }
+            drafts: { type: integer, minimum: 0 }
+            merges: { type: integer, minimum: 0 }
+            overrides: { type: integer, minimum: 0 }
+            failing_rows: { type: integer, minimum: 0 }
+            exceptions_by_reason:
+              type: object
+              additionalProperties: { type: integer, minimum: 0 }
+          required: [rows, drafts, merges, overrides, failing_rows, exceptions_by_reason]
+        overrides:
+          type: array
+          items:
+            type: object
+            properties:
+              row_id: { type: string }
+              field: { type: string }
+              value: {}
+              reason: { type: string, minLength: 1 }
+            required: [row_id, field, value, reason]
+        exceptions:
+          type: array
+          description: Every row skipped as an exception (SC-010).
+          items:
+            type: object
+            properties:
+              row_id: { type: string }
+              reason_code: { type: string }
+              note: { type: [string, 'null'] }
+            required: [row_id, reason_code, note]
+        samples:
+          type: object
+          properties:
+            most_expensive: { $ref: '#/components/schemas/Sample' }
+            least_expensive: { $ref: '#/components/schemas/Sample' }
+            largest_compare_at_gap: { $ref: '#/components/schemas/Sample' }
+          required: [most_expensive, least_expensive, largest_compare_at_gap]
+        preview:
+          type: array
+          description: Present on the recommend rung only.
+          items: { $ref: '#/components/schemas/Sample' }
+        batch_hash: { type: string, pattern: '^[0-9a-f]{64}$' }
+      required: [mapping, rule, assumptions, counts, overrides, exceptions, samples, batch_hash]
+    PublishOutcome:
+      type: object
+      properties:
+        went_live:
+          type: array
+          items:
+            type: object
+            properties:
+              row_ids: { type: array, items: { type: string } }
+              product_id: { type: string }
+            required: [row_ids, product_id]
+        not_published:
+          type: array
+          items:
+            type: object
+            properties:
+              row_ids: { type: array, items: { type: string } }
+              reason: { type: string }
+            required: [row_ids, reason]
+        merges_applied: { type: integer, minimum: 0 }
+      required: [went_live, not_published, merges_applied]
+    Run:
+      type: object
+      properties:
+        id: { type: string }
+        supplier: { type: string }
+        rung: { $ref: '#/components/schemas/Rung' }
+        status: { $ref: '#/components/schemas/RunStatus' }
+        failure_reason: { type: [string, 'null'] }
+        pending_question: { type: [string, 'null'] }
+        last_exit_check:
+          type: [object, 'null']
+          properties:
+            passed: { type: boolean }
+            problems: { type: array, items: { $ref: '#/components/schemas/Problem' } }
+        summary:
+          oneOf:
+            - $ref: '#/components/schemas/Summary'
+            - type: 'null'
+        publish_outcome:
+          oneOf:
+            - $ref: '#/components/schemas/PublishOutcome'
+            - type: 'null'
+        agent_release_id: { type: [string, 'null'] }
+        notification:
+          type: [object, 'null']
+          description: Set only when the act-and-notify rung published the run without review (FR-034).
+          properties:
+            at: { type: string, format: date-time }
+            published_count: { type: integer, minimum: 0 }
+          required: [at, published_count]
+        reviewed_hash: { type: [string, 'null'] }
+        published_hash: { type: [string, 'null'] }
+        turns_used: { type: integer, minimum: 0 }
+      required: [id, supplier, rung, status, failure_reason, pending_question, summary,
+                 publish_outcome, agent_release_id, notification, reviewed_hash, published_hash, turns_used]
+    Error:
+      type: object
+      properties:
+        detail: {}
+      required: [detail]
+  responses:
+    Run:
+      description: The run, at its next stop.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Run' }
+    NotFound:
+      description: No such run for this tenant.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Conflict:
+      description: >
+        Not allowed in the run's current status, a stale batch hash, or the
+        run is busy with another request. The run is unchanged.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Malformed:
+      description: Malformed request.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Undecodable:
+      description: Body is not valid JSON.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+paths:
+  /import-runs:
+    post:
+      operationId: createImportRun
+      parameters:
+        - $ref: '#/components/parameters/Tenant'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                supplier: { type: string, minLength: 1, pattern: '\S', example: Larkspur Outdoor }
+                instruction: { type: string, minLength: 1, pattern: '\S', example: Add the new products. }
+                sheet_csv:
+                  type: string
+                  minLength: 1
+                  maxLength: 1048576
+                  description: >
+                    CSV text, header row first, 1 to 2,000 data rows. On the
+                    'off' rung the headers must be the fixed import template.
+                  example: "sku,title,product_type,cost\nFZ-1,Fuzz Jacket,jacket,40.00\n"
+              required: [supplier, instruction, sheet_csv]
+      responses:
+        '201':
+          description: The new run, at its first stop.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Run' }
+          links:
+            GetRun:
+              operationId: getImportRun
+              parameters:
+                id: '$response.body#/id'
+                header.X-Tenant-Id: '$request.header.X-Tenant-Id'
+            GetTrajectory:
+              operationId: getImportRunTrajectory
+              parameters:
+                id: '$response.body#/id'
+                header.X-Tenant-Id: '$request.header.X-Tenant-Id'
+            AnswerRun:
+              operationId: answerImportRun
+              parameters:
+                id: '$response.body#/id'
+                header.X-Tenant-Id: '$request.header.X-Tenant-Id'
+            SendBackRun:
+              operationId: sendBackImportRun
+              parameters:
+                id: '$response.body#/id'
+                header.X-Tenant-Id: '$request.header.X-Tenant-Id'
+            PublishRun:
+              operationId: publishImportRun
+              parameters:
+                id: '$response.body#/id'
+                header.X-Tenant-Id: '$request.header.X-Tenant-Id'
+            DiscardRun:
+              operationId: discardImportRun
+              parameters:
+                id: '$response.body#/id'
+                header.X-Tenant-Id: '$request.header.X-Tenant-Id'
+        '400': { $ref: '#/components/responses/Undecodable' }
+        '409':
+          description: >
+            The sheet is well-formed but cannot be used: no data rows, more than
+            2,000 rows, unnamed or duplicate headers, or (rung 'off') a template
+            mismatch naming missing and unknown headers, or no default pricing
+            rule. No run is created.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '422':
+          description: Malformed request. No run is created.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+  /import-runs/{id}:
+    get:
+      operationId: getImportRun
+      parameters:
+        - $ref: '#/components/parameters/Tenant'
+        - $ref: '#/components/parameters/RunInReview'
+      responses:
+        '200': { $ref: '#/components/responses/Run' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/Malformed' }
+  /import-runs/{id}/answers:
+    post:
+      operationId: answerImportRun
+      parameters:
+        - $ref: '#/components/parameters/Tenant'
+        - $ref: '#/components/parameters/RunAwaiting'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                answer: { type: string, minLength: 1, pattern: '\S' }
+              required: [answer]
+      responses:
+        '200': { $ref: '#/components/responses/Run' }
+        '400': { $ref: '#/components/responses/Undecodable' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Malformed' }
+  /import-runs/{id}/send-back:
+    post:
+      operationId: sendBackImportRun
+      parameters:
+        - $ref: '#/components/parameters/Tenant'
+        - $ref: '#/components/parameters/RunInReview'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                comment: { type: string, minLength: 1, pattern: '\S' }
+              required: [comment]
+      responses:
+        '200': { $ref: '#/components/responses/Run' }
+        '400': { $ref: '#/components/responses/Undecodable' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Malformed' }
+  /import-runs/{id}/publish:
+    post:
+      operationId: publishImportRun
+      parameters:
+        - $ref: '#/components/parameters/Tenant'
+        - $ref: '#/components/parameters/RunInReview'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                batch_hash:
+                  type: string
+                  pattern: '^[0-9a-f]{64}$'
+                  description: The summary's batch_hash, exactly as reviewed.
+                  example: 4f938c54ebdb6c472d007f0778bf1aee1be97d419f68e0beeaf1b36c5d2b3f6a
+              required: [batch_hash]
+      responses:
+        '200':
+          description: >
+            PUBLISHED or PARTIALLY_PUBLISHED, with the outcome. Repeating the
+            call on a published run returns the same outcome and publishes nothing.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Run' }
+        '400': { $ref: '#/components/responses/Undecodable' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Malformed' }
+  /import-runs/{id}/discard:
+    post:
+      operationId: discardImportRun
+      parameters:
+        - $ref: '#/components/parameters/Tenant'
+        - $ref: '#/components/parameters/RunInReview'
+      responses:
+        '200':
+          description: DISCARDED (from review) or CANCELLED (while awaiting an answer); drafts removed. A run another request is driving gets 409.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Run' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Malformed' }
+  /import-runs/{id}/trajectory:
+    get:
+      operationId: getImportRunTrajectory
+      parameters:
+        - $ref: '#/components/parameters/Tenant'
+        - $ref: '#/components/parameters/RunInReview'
+      responses:
+        '200':
+          description: Every recorded step of the run, in order (FR-036, FR-037).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  run_id: { type: string }
+                  agent_release:
+                    type: [object, 'null']
+                    properties:
+                      release_id: { type: string }
+                      model: { type: string }
+                      prompt_version: { type: string }
+                      tool_schema_sha256: { type: string }
+                  entries:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        seq: { type: integer, minimum: 1 }
+                        at: { type: string, format: date-time }
+                        kind:
+                          type: string
+                          enum: [model_turn, tool_call, tool_result, mapping_version,
+                                 rule_version, exit_check, transition, merchant_input]
+                        data: { type: object }
+                      required: [seq, at, kind, data]
+                required: [run_id, agent_release, entries]
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/Malformed' }

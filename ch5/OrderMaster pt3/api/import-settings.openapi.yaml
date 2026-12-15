@@ -1,0 +1,78 @@
+openapi: 3.1.0
+info:
+  title: OrderMaster import settings
+  version: 1.0.0
+  description: >
+    The tenant's import ladder rung (spec 007, FR-030). Any rung may be set, in
+    either direction; a change applies to runs created afterwards. Scoped to
+    the X-Tenant-Id tenant. Unauthenticated, like the rest of OrderMaster.
+components:
+  parameters:
+    Tenant:
+      name: X-Tenant-Id
+      in: header
+      required: true
+      schema: { type: string, minLength: 1, pattern: '\S' }
+      example: fuzz-tenant
+  schemas:
+    Rung:
+      type: string
+      # 'off' is quoted: unquoted, YAML 1.1 loaders read it as the boolean false.
+      enum: ['off', saved_mapping, recommend, act_with_approval, act_and_notify]
+    Settings:
+      type: object
+      properties:
+        rung: { $ref: '#/components/schemas/Rung' }
+      required: [rung]
+    Error:
+      type: object
+      properties:
+        detail: {}
+      required: [detail]
+paths:
+  /import-settings:
+    get:
+      operationId: getImportSettings
+      parameters:
+        - $ref: '#/components/parameters/Tenant'
+      responses:
+        '200':
+          description: The tenant's settings; act_with_approval if never set.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Settings' }
+        '422':
+          description: Missing or blank tenant header.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+    put:
+      operationId: putImportSettings
+      parameters:
+        - $ref: '#/components/parameters/Tenant'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                rung: { $ref: '#/components/schemas/Rung' }
+              required: [rung]
+      responses:
+        '200':
+          description: The settings after the change.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Settings' }
+        '400':
+          description: Body is not valid JSON.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '422':
+          description: Unknown rung, malformed body, or missing tenant header.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
